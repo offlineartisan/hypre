@@ -1,0 +1,185 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Baseline multi-vector CSR SpMM kernels matching HYPRE's `hypre_CSRMatrixMatvecOutOfPlaceHost`
+//! `default:` branches (`row -> vec -> nnz` loop order, unfused binary64 `add64`/`mul64`).
+//!
+//! SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+use dsp_core::{add64, mul64};
+
+ghost { from RattleIeee.Float use canonicalize };
+
+/// Helper: sequential dot product for one `(row, j)` pair.
+#[inline(always)]
+pub fn spmm_dot_one_f64(
+    cols: &[u32],
+    vals: &[f64],
+    x: &[f64],
+    ncols: usize,
+    nv: usize,
+    ix: usize,
+    vx: usize,
+    j: usize,
+    beg: usize,
+    end: usize,
+) -> f64
+    requires {
+        (beg ≤ end)
+        × (end ≤ length vals.now)
+        × (length cols.now ≡ length vals.now)
+        × ((p : ℕ) → p < length vals.now → specs.u32_at cols.now p < ncols)
+        × specs.valid_layout ncols nv ix vx
+        × (ncols * nv ≤ length x.now)
+        × (j < nv)
+    }
+    ensures {
+        canonicalize result ≡ specs.spmm_dot_f64 cols.now vals.now x.now ix vx j beg (end - beg)
+    }
+{
+    let mut acc: f64 = 0.0;
+    let mut jj: usize = beg;
+    'dot_one_loop: while jj < end {
+        let c = cols[jj] as usize;
+        let xidx = j * vx + c * ix;
+        acc = add64(acc, mul64(vals[jj], x[xidx]));
+        jj += 1;
+    }
+    acc
+}
+
+/// Full-row baseline CSR multi-vector SpMM (`y += A * x`), matching `csr_matvec.c:350-361`.
+#[inline(never)]
+pub fn spmm_csr_f64_base(
+    row_map: &[u32],
+    cols: &[u32],
+    vals: &[f64],
+    x: &[f64],
+    nrows: usize,
+    ncols: usize,
+    nv: usize,
+    ix: usize,
+    vx: usize,
+    y: &mut [f64],
+    iy: usize,
+    vy: usize,
+)
+    requires {
+        specs.valid_csr row_map.now cols.now (length vals.now) ncols nrows
+        × specs.valid_layout ncols nv ix vx
+        × specs.valid_layout nrows nv iy vy
+        × (ncols * nv ≤ length x.now)
+        × (nrows * nv ≤ length y.old)
+    }
+    ensures len { length y.new ≡ length y.old }
+    ensures exact {
+        (r : ℕ) → (j : ℕ) → r < nrows → j < nv →
+            specs.clane_f64 y.new (j * vy + r * iy)
+            ≡ specs.spmm_entry_f64 row_map.now cols.now vals.now x.now y.old ix vx iy vy r j
+    }
+    ensures outside {
+        (k : ℕ) → nrows * nv ≤ k → k < length y.old →
+            specs.lane_f64 y.new k ≡ specs.lane_f64 y.old k
+    }
+{
+    let mut i: usize = 0;
+    'base_row: while i < nrows {
+        let beg = row_map[i] as usize;
+        let end = row_map[i + 1] as usize;
+        let mut j: usize = 0;
+        'base_vec: while j < nv {
+            let tempx = spmm_dot_one_f64(cols, vals, x, ncols, nv, ix, vx, j, beg, end);
+            let yidx = j * vy + i * iy;
+            y[yidx] = add64(y[yidx], tempx);
+            j += 1;
+        }
+        i += 1;
+    }
+}
+
+/// Sparse `rownnz` baseline CSR multi-vector SpMM (`y += A * x`), matching `csr_matvec.c:254-266`.
+#[inline(never)]
+pub fn spmm_csr_rownnz_f64_base(
+    row_map: &[u32],
+    rownnz: &[u32],
+    num_rownnz: usize,
+    cols: &[u32],
+    vals: &[f64],
+    x: &[f64],
+    nrows: usize,
+    ncols: usize,
+    nv: usize,
+    ix: usize,
+    vx: usize,
+    y: &mut [f64],
+    iy: usize,
+    vy: usize,
+)
+    requires {
+        specs.valid_csr row_map.now cols.now (length vals.now) ncols nrows
+        × specs.valid_rownnz rownnz.now num_rownnz nrows
+        × specs.valid_layout ncols nv ix vx
+        × specs.valid_layout nrows nv iy vy
+        × (ncols * nv ≤ length x.now)
+        × (nrows * nv ≤ length y.old)
+    }
+    ensures len { length y.new ≡ length y.old }
+    ensures hit {
+        (idx : ℕ) → (j : ℕ) → idx < num_rownnz → j < nv →
+            let m = specs.u32_at rownnz.now idx in
+            specs.clane_f64 y.new (j * vy + m * iy)
+            ≡ specs.spmm_entry_f64 row_map.now cols.now vals.now x.now y.old ix vx iy vy m j
+    }
+    ensures miss {
+        (r : ℕ) → (j : ℕ) → r < nrows → j < nv →
+            specs.not_in_rownnz_prefix rownnz.now num_rownnz r →
+            specs.lane_f64 y.new (j * vy + r * iy) ≡ specs.lane_f64 y.old (j * vy + r * iy)
+    }
+    ensures outside {
+        (k : ℕ) → nrows * nv ≤ k → k < length y.old →
+            specs.lane_f64 y.new k ≡ specs.lane_f64 y.old k
+    }
+{
+    let mut i: usize = 0;
+    'rn_base_row: while i < num_rownnz {
+        let m = rownnz[i] as usize;
+        let beg = row_map[m] as usize;
+        let end = row_map[m + 1] as usize;
+        let mut j: usize = 0;
+        'rn_base_vec: while j < nv {
+            let tempx = spmm_dot_one_f64(cols, vals, x, ncols, nv, ix, vx, j, beg, end);
+            let yidx = j * vy + m * iy;
+            y[yidx] = add64(y[yidx], tempx);
+            j += 1;
+        }
+        i += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_spmm_csr_base_smoke()
+        panics_only_if { ⊤ }
+    {
+        let row_map: [u32; 5] = [0, 0, 2, 2, 5];
+        let cols: [u32; 5] = [0, 2, 1, 0, 3];
+        let vals: [f64; 5] = [1.5, -0.5, 2.0, 0.25, -1.25];
+        let rownnz: [u32; 2] = [1, 3];
+        let x: [f64; 20] = [
+            1.0, 2.0, 3.0, 4.0, 5.0,
+            -1.0, 0.5, 1.5, -2.0, 0.25,
+            2.0, -1.0, 0.5, 1.0, -0.5,
+            0.5, 1.5, -1.0, 2.5, 3.0,
+        ];
+        let mut y_full: [f64; 20] = [0.5; 20];
+        let mut y_rn: [f64; 20] = [0.5; 20];
+        spmm_csr_f64_base(&row_map[..], &cols[..], &vals[..], &x[..], 4, 4, 5, 5, 1, &mut y_full[..], 5, 1);
+        spmm_csr_rownnz_f64_base(&row_map[..], &rownnz[..], 2, &cols[..], &vals[..], &x[..], 4, 4, 5, 5, 1, &mut y_rn[..], 5, 1);
+        for k in 0..20 {
+            assert_eq!(y_full[k].to_bits(), y_rn[k].to_bits());
+        }
+    }
+}

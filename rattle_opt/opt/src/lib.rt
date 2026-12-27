@@ -1,0 +1,400 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Optimized 4-way strip-mined multi-vector CSR SpMM kernels for HYPRE
+//! (`row -> vec/4 -> nnz`, tail 3/2/1), proving bit-exact 0-ULP IEEE-754 binary64
+//! equality with the baseline `row -> vec -> nnz` specification.
+//!
+//! SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+use dsp_core::{add64, mul64};
+use hypre_base::spmm_dot_one_f64;
+
+ghost { from RattleIeee.Float use canonicalize };
+
+/// Helper: strip-mined 4-vector inner loop accumulating `y[m, j..j+4] += A[m,:] * x[:, j..j+4]`.
+#[inline(always)]
+fn spmm_dot4_f64(
+    cols: &[u32],
+    vals: &[f64],
+    x: &[f64],
+    ncols: usize,
+    nv: usize,
+    ix: usize,
+    vx: usize,
+    j: usize,
+    beg: usize,
+    end: usize,
+) -> (f64, f64, f64, f64)
+    requires {
+        (beg ≤ end)
+        × (end ≤ length vals.now)
+        × (length cols.now ≡ length vals.now)
+        × ((p : ℕ) → p < length vals.now → specs.u32_at cols.now p < ncols)
+        × specs.valid_layout ncols nv ix vx
+        × (ncols * nv ≤ length x.now)
+        × (j + 4 ≤ nv)
+    }
+    ensures {
+        (canonicalize result.0 ≡ specs.spmm_dot_f64 cols.now vals.now x.now ix vx j beg (end - beg))
+        × (canonicalize result.1 ≡ specs.spmm_dot_f64 cols.now vals.now x.now ix vx (j + 1) beg (end - beg))
+        × (canonicalize result.2 ≡ specs.spmm_dot_f64 cols.now vals.now x.now ix vx (j + 2) beg (end - beg))
+        × (canonicalize result.3 ≡ specs.spmm_dot_f64 cols.now vals.now x.now ix vx (j + 3) beg (end - beg))
+    }
+{
+    let mut t0: f64 = 0.0;
+    let mut t1: f64 = 0.0;
+    let mut t2: f64 = 0.0;
+    let mut t3: f64 = 0.0;
+    let jvx = j * vx;
+    let mut jj: usize = beg;
+    'dot4_loop: while jj < end {
+        let xidx = jvx + (cols[jj] as usize) * ix;
+        let coef = vals[jj];
+        t0 = add64(t0, mul64(coef, x[xidx]));
+        t1 = add64(t1, mul64(coef, x[xidx + vx]));
+        t2 = add64(t2, mul64(coef, x[xidx + 2 * vx]));
+        t3 = add64(t3, mul64(coef, x[xidx + 3 * vx]));
+        jj += 1;
+    }
+    (t0, t1, t2, t3)
+}
+
+/// Helper: 3-vector tail loop.
+#[inline(always)]
+fn spmm_dot3_f64(
+    cols: &[u32],
+    vals: &[f64],
+    x: &[f64],
+    ncols: usize,
+    nv: usize,
+    ix: usize,
+    vx: usize,
+    j: usize,
+    beg: usize,
+    end: usize,
+) -> (f64, f64, f64)
+    requires {
+        (beg ≤ end)
+        × (end ≤ length vals.now)
+        × (length cols.now ≡ length vals.now)
+        × ((p : ℕ) → p < length vals.now → specs.u32_at cols.now p < ncols)
+        × specs.valid_layout ncols nv ix vx
+        × (ncols * nv ≤ length x.now)
+        × (j + 3 ≤ nv)
+    }
+    ensures {
+        (canonicalize result.0 ≡ specs.spmm_dot_f64 cols.now vals.now x.now ix vx j beg (end - beg))
+        × (canonicalize result.1 ≡ specs.spmm_dot_f64 cols.now vals.now x.now ix vx (j + 1) beg (end - beg))
+        × (canonicalize result.2 ≡ specs.spmm_dot_f64 cols.now vals.now x.now ix vx (j + 2) beg (end - beg))
+    }
+{
+    let mut t0: f64 = 0.0;
+    let mut t1: f64 = 0.0;
+    let mut t2: f64 = 0.0;
+    let jvx = j * vx;
+    let mut jj: usize = beg;
+    'dot3_loop: while jj < end {
+        let xidx = jvx + (cols[jj] as usize) * ix;
+        let coef = vals[jj];
+        t0 = add64(t0, mul64(coef, x[xidx]));
+        t1 = add64(t1, mul64(coef, x[xidx + vx]));
+        t2 = add64(t2, mul64(coef, x[xidx + 2 * vx]));
+        jj += 1;
+    }
+    (t0, t1, t2)
+}
+
+/// Helper: 2-vector tail loop.
+#[inline(always)]
+fn spmm_dot2_f64(
+    cols: &[u32],
+    vals: &[f64],
+    x: &[f64],
+    ncols: usize,
+    nv: usize,
+    ix: usize,
+    vx: usize,
+    j: usize,
+    beg: usize,
+    end: usize,
+) -> (f64, f64)
+    requires {
+        (beg ≤ end)
+        × (end ≤ length vals.now)
+        × (length cols.now ≡ length vals.now)
+        × ((p : ℕ) → p < length vals.now → specs.u32_at cols.now p < ncols)
+        × specs.valid_layout ncols nv ix vx
+        × (ncols * nv ≤ length x.now)
+        × (j + 2 ≤ nv)
+    }
+    ensures {
+        (canonicalize result.0 ≡ specs.spmm_dot_f64 cols.now vals.now x.now ix vx j beg (end - beg))
+        × (canonicalize result.1 ≡ specs.spmm_dot_f64 cols.now vals.now x.now ix vx (j + 1) beg (end - beg))
+    }
+{
+    let mut t0: f64 = 0.0;
+    let mut t1: f64 = 0.0;
+    let jvx = j * vx;
+    let mut jj: usize = beg;
+    'dot2_loop: while jj < end {
+        let xidx = jvx + (cols[jj] as usize) * ix;
+        let coef = vals[jj];
+        t0 = add64(t0, mul64(coef, x[xidx]));
+        t1 = add64(t1, mul64(coef, x[xidx + vx]));
+        jj += 1;
+    }
+    (t0, t1)
+}
+
+/// Helper: accumulate one dot result into `y[j * vy + m * iy]`, preserving all other entries.
+#[inline(always)]
+fn spmm_acc_y(
+    y: &mut [f64],
+    nrows: usize,
+    nv: usize,
+    iy: usize,
+    vy: usize,
+    m: usize,
+    j: usize,
+    t: f64,
+)
+    requires {
+        specs.valid_layout nrows nv iy vy
+        × (nrows * nv ≤ length y.old)
+        × (m < nrows)
+        × (j < nv)
+    }
+    ensures len { length y.new ≡ length y.old }
+    ensures same {
+        specs.clane_f64 y.new (j * vy + m * iy)
+        ≡ specs.clane_add64 (specs.lane_f64 y.old (j * vy + m * iy)) t
+    }
+    ensures other {
+        (r : ℕ) → (jv : ℕ) → r < nrows → jv < nv → ((r ≢ m) ⊎ (jv ≢ j)) →
+            specs.lane_f64 y.new (jv * vy + r * iy) ≡ specs.lane_f64 y.old (jv * vy + r * iy)
+    }
+    ensures outside {
+        (k : ℕ) → nrows * nv ≤ k → k < length y.old →
+            specs.lane_f64 y.new k ≡ specs.lane_f64 y.old k
+    }
+{
+    let yidx = j * vy + m * iy;
+    y[yidx] = add64(y[yidx], t);
+}
+
+/// Helper: update one row `m` across all `nv` vectors using blocks of 4 + tail 3/2/1.
+#[inline(always)]
+fn spmm_row_opt_f64(
+    row_map: &[u32],
+    cols: &[u32],
+    vals: &[f64],
+    x: &[f64],
+    nrows: usize,
+    ncols: usize,
+    nv: usize,
+    ix: usize,
+    vx: usize,
+    m: usize,
+    y: &mut [f64],
+    iy: usize,
+    vy: usize,
+)
+    requires {
+        specs.valid_csr row_map.now cols.now (length vals.now) ncols nrows
+        × specs.valid_layout ncols nv ix vx
+        × specs.valid_layout nrows nv iy vy
+        × (ncols * nv ≤ length x.now)
+        × (nrows * nv ≤ length y.old)
+        × (m < nrows)
+    }
+    ensures len { length y.new ≡ length y.old }
+    ensures row_updated {
+        (jv : ℕ) → jv < nv →
+            specs.clane_f64 y.new (jv * vy + m * iy)
+            ≡ specs.spmm_entry_f64 row_map.now cols.now vals.now x.now y.old ix vx iy vy m jv
+    }
+    ensures other_rows {
+        (r : ℕ) → (jv : ℕ) → r < nrows → jv < nv → r ≢ m →
+            specs.lane_f64 y.new (jv * vy + r * iy) ≡ specs.lane_f64 y.old (jv * vy + r * iy)
+    }
+    ensures outside {
+        (k : ℕ) → nrows * nv ≤ k → k < length y.old →
+            specs.lane_f64 y.new k ≡ specs.lane_f64 y.old k
+    }
+{
+    let beg = row_map[m] as usize;
+    let end = row_map[m + 1] as usize;
+    let mut j: usize = 0;
+    'opt_vec4: while nv - j >= 4 {
+        let (t0, t1, t2, t3) = spmm_dot4_f64(cols, vals, x, ncols, nv, ix, vx, j, beg, end);
+        spmm_acc_y(y, nrows, nv, iy, vy, m, j, t0);
+        spmm_acc_y(y, nrows, nv, iy, vy, m, j + 1, t1);
+        spmm_acc_y(y, nrows, nv, iy, vy, m, j + 2, t2);
+        spmm_acc_y(y, nrows, nv, iy, vy, m, j + 3, t3);
+        j += 4;
+    }
+    let rem = nv - j;
+    if rem == 3 {
+        let (t0, t1, t2) = spmm_dot3_f64(cols, vals, x, ncols, nv, ix, vx, j, beg, end);
+        spmm_acc_y(y, nrows, nv, iy, vy, m, j, t0);
+        spmm_acc_y(y, nrows, nv, iy, vy, m, j + 1, t1);
+        spmm_acc_y(y, nrows, nv, iy, vy, m, j + 2, t2);
+    } else if rem == 2 {
+        let (t0, t1) = spmm_dot2_f64(cols, vals, x, ncols, nv, ix, vx, j, beg, end);
+        spmm_acc_y(y, nrows, nv, iy, vy, m, j, t0);
+        spmm_acc_y(y, nrows, nv, iy, vy, m, j + 1, t1);
+    } else if rem == 1 {
+        let t0 = spmm_dot_one_f64(cols, vals, x, ncols, nv, ix, vx, j, beg, end);
+        spmm_acc_y(y, nrows, nv, iy, vy, m, j, t0);
+    }
+}
+
+/// Full-row optimized 4-way strip-mined CSR multi-vector SpMM (`y += A * x`), 0-ULP vs base.
+#[inline(never)]
+pub fn spmm_csr_f64_opt(
+    row_map: &[u32],
+    cols: &[u32],
+    vals: &[f64],
+    x: &[f64],
+    nrows: usize,
+    ncols: usize,
+    nv: usize,
+    ix: usize,
+    vx: usize,
+    y: &mut [f64],
+    iy: usize,
+    vy: usize,
+)
+    requires {
+        specs.valid_csr row_map.now cols.now (length vals.now) ncols nrows
+        × specs.valid_layout ncols nv ix vx
+        × specs.valid_layout nrows nv iy vy
+        × (ncols * nv ≤ length x.now)
+        × (nrows * nv ≤ length y.old)
+    }
+    ensures len { length y.new ≡ length y.old }
+    ensures exact {
+        (r : ℕ) → (j : ℕ) → r < nrows → j < nv →
+            specs.clane_f64 y.new (j * vy + r * iy)
+            ≡ specs.spmm_entry_f64 row_map.now cols.now vals.now x.now y.old ix vx iy vy r j
+    }
+    ensures outside {
+        (k : ℕ) → nrows * nv ≤ k → k < length y.old →
+            specs.lane_f64 y.new k ≡ specs.lane_f64 y.old k
+    }
+{
+    let mut i: usize = 0;
+    'opt_row: while i < nrows {
+        spmm_row_opt_f64(row_map, cols, vals, x, nrows, ncols, nv, ix, vx, i, y, iy, vy);
+        i += 1;
+    }
+}
+
+/// Sparse `rownnz` optimized 4-way strip-mined CSR multi-vector SpMM (`y += A * x`), 0-ULP vs base.
+#[inline(never)]
+pub fn spmm_csr_rownnz_f64_opt(
+    row_map: &[u32],
+    rownnz: &[u32],
+    num_rownnz: usize,
+    cols: &[u32],
+    vals: &[f64],
+    x: &[f64],
+    nrows: usize,
+    ncols: usize,
+    nv: usize,
+    ix: usize,
+    vx: usize,
+    y: &mut [f64],
+    iy: usize,
+    vy: usize,
+)
+    requires {
+        specs.valid_csr row_map.now cols.now (length vals.now) ncols nrows
+        × specs.valid_rownnz rownnz.now num_rownnz nrows
+        × specs.valid_layout ncols nv ix vx
+        × specs.valid_layout nrows nv iy vy
+        × (ncols * nv ≤ length x.now)
+        × (nrows * nv ≤ length y.old)
+    }
+    ensures len { length y.new ≡ length y.old }
+    ensures hit {
+        (idx : ℕ) → (j : ℕ) → idx < num_rownnz → j < nv →
+            let m = specs.u32_at rownnz.now idx in
+            specs.clane_f64 y.new (j * vy + m * iy)
+            ≡ specs.spmm_entry_f64 row_map.now cols.now vals.now x.now y.old ix vx iy vy m j
+    }
+    ensures miss {
+        (r : ℕ) → (j : ℕ) → r < nrows → j < nv →
+            specs.not_in_rownnz_prefix rownnz.now num_rownnz r →
+            specs.lane_f64 y.new (j * vy + r * iy) ≡ specs.lane_f64 y.old (j * vy + r * iy)
+    }
+    ensures outside {
+        (k : ℕ) → nrows * nv ≤ k → k < length y.old →
+            specs.lane_f64 y.new k ≡ specs.lane_f64 y.old k
+    }
+{
+    let mut i: usize = 0;
+    'rn_opt_row: while i < num_rownnz {
+        let m = rownnz[i] as usize;
+        spmm_row_opt_f64(row_map, cols, vals, x, nrows, ncols, nv, ix, vx, m, y, iy, vy);
+        i += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dsp_core::sub64;
+    use hypre_base::{spmm_csr_f64_base, spmm_csr_rownnz_f64_base};
+
+    #[test]
+    fn test_spmm_csr_opt_bit_exact_all_tails_and_layouts()
+        panics_only_if { ⊤ }
+    {
+        // 4 rows (rows 0 and 2 empty), 4 cols, 5 nonzeros
+        let row_map: [u32; 5] = [0, 0, 2, 2, 5];
+        let cols: [u32; 5] = [0, 2, 1, 0, 3];
+        let vals: [f64; 5] = [1.5, -0.5, 2.0, 0.25, -1.25];
+        let rownnz: [u32; 2] = [1, 3];
+        let mut x: [f64; 36] = [0.0; 36];
+        for k in 0..36 {
+            x[k] = sub64(mul64(k as f64, 0.25), 2.0);
+        }
+        let nvs: [usize; 6] = [1, 2, 3, 4, 5, 9];
+        for ni in 0..6 {
+            let nv = nvs[ni];
+            let total = 4 * nv;
+            assert!(total <= 36);
+            let xs = x.split_at(total).0;
+            // Row-major (idxstride = nv, vecstride = 1)
+            let mut yb_buf: [f64; 36] = [0.5; 36];
+            let mut yo_buf: [f64; 36] = [0.5; 36];
+            let mut rb_buf: [f64; 36] = [0.5; 36];
+            let mut ro_buf: [f64; 36] = [0.5; 36];
+            let yb = yb_buf.split_at_mut(total).0;
+            let yo = yo_buf.split_at_mut(total).0;
+            let rb = rb_buf.split_at_mut(total).0;
+            let ro = ro_buf.split_at_mut(total).0;
+            spmm_csr_f64_base(&row_map[..], &cols[..], &vals[..], xs, 4, 4, nv, nv, 1, yb, nv, 1);
+            spmm_csr_f64_opt(&row_map[..], &cols[..], &vals[..], xs, 4, 4, nv, nv, 1, yo, nv, 1);
+            spmm_csr_rownnz_f64_base(&row_map[..], &rownnz[..], 2, &cols[..], &vals[..], xs, 4, 4, nv, nv, 1, rb, nv, 1);
+            spmm_csr_rownnz_f64_opt(&row_map[..], &rownnz[..], 2, &cols[..], &vals[..], xs, 4, 4, nv, nv, 1, ro, nv, 1);
+            for idx in 0..total {
+                assert_eq!(yb_buf[idx].to_bits(), yo_buf[idx].to_bits());
+                assert_eq!(rb_buf[idx].to_bits(), ro_buf[idx].to_bits());
+                assert_eq!(yb_buf[idx].to_bits(), rb_buf[idx].to_bits());
+            }
+            // Column-major (idxstride = 1, vecstride = 4)
+            let mut cyb_buf: [f64; 36] = [-0.25; 36];
+            let mut cyo_buf: [f64; 36] = [-0.25; 36];
+            let cyb = cyb_buf.split_at_mut(total).0;
+            let cyo = cyo_buf.split_at_mut(total).0;
+            spmm_csr_f64_base(&row_map[..], &cols[..], &vals[..], xs, 4, 4, nv, 1, 4, cyb, 1, 4);
+            spmm_csr_f64_opt(&row_map[..], &cols[..], &vals[..], xs, 4, 4, nv, 1, 4, cyo, 1, 4);
+            for cidx in 0..total {
+                assert_eq!(cyb_buf[cidx].to_bits(), cyo_buf[cidx].to_bits());
+            }
+        }
+    }
+}

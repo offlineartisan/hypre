@@ -1,0 +1,102 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.dsp_core.specs.Csr use u32_at
+from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64
+from Rattle.hypre_base.crate.given use
+    spmm_csr_f64_base-given, spmm_csr_rownnz_f64_base-given, spmm_dot_one_f64-given
+from Rattle.hypre_base.specs use
+    not_in_rownnz_prefix, spmm_dot_f64, spmm_entry_f64
+from RattleGenerated.Prelude use
+    length, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIeee.Float use canonicalize
+from std.List use List
+
+abbrev pub spmm_dot_one_f64 {𝓁} : spmm_dot_one_f64-given {𝓁, _}
+spmm_dot_one_f64 = record {
+  dot_one_loop = λ now.
+    (now.beg ≤ now.jj)
+    × (now.jj ≤ now.end)
+    × (canonicalize now.acc
+       ≡ spmm_dot_f64 now.cols.now now.vals.now now.x.now now.ix now.vx now.j now.beg (now.jj - now.beg));
+  dot_one_loop-measure = λ now. now.end - now.jj;
+}
+
+abbrev pub spmm_csr_f64_base {𝓁} : spmm_csr_f64_base-given {𝓁, _}
+spmm_csr_f64_base = record {
+  base_row = λ now.
+    (now.i ≤ now.nrows)
+    × (length now.y.old ≡ length now.args.y.old)
+    × ((r : ℕ) → (j : ℕ) → r < now.i → j < now.nv →
+         clane_f64 now.y.old (j * now.vy + r * now.iy)
+         ≡ spmm_entry_f64 now.row_map.now now.cols.now now.vals.now now.x.now now.args.y.old
+             now.ix now.vx now.iy now.vy r j)
+    × ((r : ℕ) → (j : ℕ) → now.i ≤ r → r < now.nrows → j < now.nv →
+         lane_f64 now.y.old (j * now.vy + r * now.iy)
+         ≡ lane_f64 now.args.y.old (j * now.vy + r * now.iy))
+    × ((k : ℕ) → now.nrows * now.nv ≤ k → k < length now.args.y.old →
+         lane_f64 now.y.old k ≡ lane_f64 now.args.y.old k);
+  base_row-measure = λ now. now.nrows - now.i;
+  base_vec = λ now.
+    (now.j ≤ now.nv)
+    × (length now.y.old ≡ length now.args.y.old)
+    × ((r : ℕ) → (jv : ℕ) → r < now.i → jv < now.nv →
+         clane_f64 now.y.old (jv * now.vy + r * now.iy)
+         ≡ spmm_entry_f64 now.row_map.now now.cols.now now.vals.now now.x.now now.args.y.old
+             now.ix now.vx now.iy now.vy r jv)
+    × ((jv : ℕ) → jv < now.j →
+         clane_f64 now.y.old (jv * now.vy + now.i * now.iy)
+         ≡ spmm_entry_f64 now.row_map.now now.cols.now now.vals.now now.x.now now.args.y.old
+             now.ix now.vx now.iy now.vy now.i jv)
+    × ((jv : ℕ) → now.j ≤ jv → jv < now.nv →
+         lane_f64 now.y.old (jv * now.vy + now.i * now.iy)
+         ≡ lane_f64 now.args.y.old (jv * now.vy + now.i * now.iy))
+    × ((r : ℕ) → (jv : ℕ) → now.i < r → r < now.nrows → jv < now.nv →
+         lane_f64 now.y.old (jv * now.vy + r * now.iy)
+         ≡ lane_f64 now.args.y.old (jv * now.vy + r * now.iy))
+    × ((k : ℕ) → now.nrows * now.nv ≤ k → k < length now.args.y.old →
+         lane_f64 now.y.old k ≡ lane_f64 now.args.y.old k);
+  base_vec-measure = λ now. now.nv - now.j;
+}
+
+abbrev pub spmm_csr_rownnz_f64_base {𝓁} : spmm_csr_rownnz_f64_base-given {𝓁, _}
+spmm_csr_rownnz_f64_base = record {
+  rn_base_row = λ now.
+    (now.i ≤ now.num_rownnz)
+    × (length now.y.old ≡ length now.args.y.old)
+    × ((idx : ℕ) → (j : ℕ) → idx < now.i → j < now.nv →
+         let m = u32_at now.rownnz.now idx in
+         clane_f64 now.y.old (j * now.vy + m * now.iy)
+         ≡ spmm_entry_f64 now.row_map.now now.cols.now now.vals.now now.x.now now.args.y.old
+             now.ix now.vx now.iy now.vy m j)
+    × ((r : ℕ) → (j : ℕ) → r < now.nrows → j < now.nv →
+         not_in_rownnz_prefix now.rownnz.now now.i r →
+         lane_f64 now.y.old (j * now.vy + r * now.iy)
+         ≡ lane_f64 now.args.y.old (j * now.vy + r * now.iy))
+    × ((k : ℕ) → now.nrows * now.nv ≤ k → k < length now.args.y.old →
+         lane_f64 now.y.old k ≡ lane_f64 now.args.y.old k);
+  rn_base_row-measure = λ now. now.num_rownnz - now.i;
+  rn_base_vec = λ now.
+    (now.j ≤ now.nv)
+    × (length now.y.old ≡ length now.args.y.old)
+    × ((idx : ℕ) → (jv : ℕ) → idx < now.i → jv < now.nv →
+         let m = u32_at now.rownnz.now idx in
+         clane_f64 now.y.old (jv * now.vy + m * now.iy)
+         ≡ spmm_entry_f64 now.row_map.now now.cols.now now.vals.now now.x.now now.args.y.old
+             now.ix now.vx now.iy now.vy m jv)
+    × ((jv : ℕ) → jv < now.j →
+         clane_f64 now.y.old (jv * now.vy + now.m * now.iy)
+         ≡ spmm_entry_f64 now.row_map.now now.cols.now now.vals.now now.x.now now.args.y.old
+             now.ix now.vx now.iy now.vy now.m jv)
+    × ((jv : ℕ) → now.j ≤ jv → jv < now.nv →
+         lane_f64 now.y.old (jv * now.vy + now.m * now.iy)
+         ≡ lane_f64 now.args.y.old (jv * now.vy + now.m * now.iy))
+    × ((r : ℕ) → (jv : ℕ) → r < now.nrows → jv < now.nv →
+         not_in_rownnz_prefix now.rownnz.now (suc now.i) r →
+         lane_f64 now.y.old (jv * now.vy + r * now.iy)
+         ≡ lane_f64 now.args.y.old (jv * now.vy + r * now.iy))
+    × ((k : ℕ) → now.nrows * now.nv ≤ k → k < length now.args.y.old →
+         lane_f64 now.y.old k ≡ lane_f64 now.args.y.old k);
+  rn_base_vec-measure = λ now. now.nv - now.j;
+}

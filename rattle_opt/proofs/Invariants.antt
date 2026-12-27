@@ -1,0 +1,70 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.hypre_base.specs use u32_at
+from Rattle.hypre_bridge.crate.given use
+    hypre_spmm_csr_f64_base-given, hypre_spmm_csr_f64_opt-given,
+    hypre_spmm_csr_rownnz_f64_base-given, hypre_spmm_csr_rownnz_f64_opt-given
+from RattleGenerated.Prelude use length, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+
+abbrev pub hypre_spmm_csr_f64_base {𝓁} : hypre_spmm_csr_f64_base-given {𝓁, _}
+hypre_spmm_csr_f64_base = record {
+  loop-r = λ now.
+    (now.r ≤ now.nrows)
+    × ((k : ℕ) → k < now.r → u32_at now.row_map.now k ≤ u32_at now.row_map.now (k + 1))
+    × ((k : ℕ) → k < now.r → u32_at now.row_map.now (k + 1) ≤ length now.vals.now);
+  loop-r-measure = λ now. now.nrows - now.r;
+  loop-p = λ now.
+    (now.p ≤ length now.cols.now)
+    × ((k : ℕ) → k < now.p → u32_at now.cols.now k < now.ncols);
+  loop-p-measure = λ now. length now.cols - now.p;
+}
+
+abbrev pub hypre_spmm_csr_f64_opt {𝓁} : hypre_spmm_csr_f64_opt-given {𝓁, _}
+hypre_spmm_csr_f64_opt = record {
+  loop-r = λ now.
+    (now.r ≤ now.nrows)
+    × ((k : ℕ) → k < now.r → u32_at now.row_map.now k ≤ u32_at now.row_map.now (k + 1))
+    × ((k : ℕ) → k < now.r → u32_at now.row_map.now (k + 1) ≤ length now.vals.now);
+  loop-r-measure = λ now. now.nrows - now.r;
+  loop-p = λ now.
+    (now.p ≤ length now.cols.now)
+    × ((k : ℕ) → k < now.p → u32_at now.cols.now k < now.ncols);
+  loop-p-measure = λ now. length now.cols - now.p;
+}
+
+abbrev pub hypre_spmm_csr_rownnz_f64_base {𝓁} : hypre_spmm_csr_rownnz_f64_base-given {𝓁, _}
+hypre_spmm_csr_rownnz_f64_base = record {
+  loop-r = λ now.
+    (now.r ≤ now.nrows)
+    × ((k : ℕ) → k < now.r → u32_at now.row_map.now k ≤ u32_at now.row_map.now (k + 1))
+    × ((k : ℕ) → k < now.r → u32_at now.row_map.now (k + 1) ≤ length now.vals.now);
+  loop-r-measure = λ now. now.nrows - now.r;
+  loop-p = λ now.
+    (now.p ≤ length now.cols.now)
+    × ((k : ℕ) → k < now.p → u32_at now.cols.now k < now.ncols);
+  loop-p-measure = λ now. length now.cols - now.p;
+  loop-i = λ now.
+    (now.i ≤ now.num_rownnz)
+    × ((k : ℕ) → k < now.i → u32_at now.rownnz.now k < now.nrows)
+    × ((a : ℕ) → (b : ℕ) → a < b → b < now.i → u32_at now.rownnz.now a < u32_at now.rownnz.now b);
+  loop-i-measure = λ now. now.num_rownnz - now.i;
+}
+
+abbrev pub hypre_spmm_csr_rownnz_f64_opt {𝓁} : hypre_spmm_csr_rownnz_f64_opt-given {𝓁, _}
+hypre_spmm_csr_rownnz_f64_opt = record {
+  loop-r = λ now.
+    (now.r ≤ now.nrows)
+    × ((k : ℕ) → k < now.r → u32_at now.row_map.now k ≤ u32_at now.row_map.now (k + 1))
+    × ((k : ℕ) → k < now.r → u32_at now.row_map.now (k + 1) ≤ length now.vals.now);
+  loop-r-measure = λ now. now.nrows - now.r;
+  loop-p = λ now.
+    (now.p ≤ length now.cols.now)
+    × ((k : ℕ) → k < now.p → u32_at now.cols.now k < now.ncols);
+  loop-p-measure = λ now. length now.cols - now.p;
+  loop-i = λ now.
+    (now.i ≤ now.num_rownnz)
+    × ((k : ℕ) → k < now.i → u32_at now.rownnz.now k < now.nrows)
+    × ((a : ℕ) → (b : ℕ) → a < b → b < now.i → u32_at now.rownnz.now a < u32_at now.rownnz.now b);
+  loop-i-measure = λ now. now.num_rownnz - now.i;
+}

@@ -1,0 +1,225 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Exported C ABI bridge for `libhypre_rattle.so` wrapping `hypre_base` and `hypre_opt`.
+//!
+//! SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+use hypre_base::{spmm_csr_f64_base, spmm_csr_rownnz_f64_base};
+use hypre_opt::{spmm_csr_f64_opt, spmm_csr_rownnz_f64_opt};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hypre_spmm_csr_f64_base(
+    row_map: &[u32],
+    cols: &[u32],
+    vals: &[f64],
+    x: &[f64],
+    nrows: usize,
+    nv: usize,
+    ix: usize,
+    vx: usize,
+    y: &mut [f64],
+    iy: usize,
+    vy: usize,
+) {
+    if nv == 0 || nrows == 0 {
+        return;
+    }
+    let ncols = x.len() / nv;
+    if row_map.len() < 2 || row_map.len() - 1 != nrows || cols.len() != vals.len() {
+        return;
+    }
+    if !((vx == 1 && ix == nv) || (ix == 1 && vx == ncols)) {
+        return;
+    }
+    if !((vy == 1 && iy == nv) || (iy == 1 && vy == nrows)) {
+        return;
+    }
+    if nrows > usize::MAX / nv || y.len() < nrows * nv {
+        return;
+    }
+    let mut r = 0;
+    while r < nrows {
+        if row_map[r] > row_map[r + 1] || (row_map[r + 1] as usize) > vals.len() {
+            return;
+        }
+        r += 1;
+    }
+    let mut p = 0;
+    while p < cols.len() {
+        if (cols[p] as usize) >= ncols {
+            return;
+        }
+        p += 1;
+    }
+    spmm_csr_f64_base(row_map, cols, vals, x, nrows, ncols, nv, ix, vx, y, iy, vy);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hypre_spmm_csr_f64_opt(
+    row_map: &[u32],
+    cols: &[u32],
+    vals: &[f64],
+    x: &[f64],
+    nrows: usize,
+    nv: usize,
+    ix: usize,
+    vx: usize,
+    y: &mut [f64],
+    iy: usize,
+    vy: usize,
+) {
+    if nv == 0 || nrows == 0 {
+        return;
+    }
+    let ncols = x.len() / nv;
+    if row_map.len() < 2 || row_map.len() - 1 != nrows || cols.len() != vals.len() {
+        return;
+    }
+    if !((vx == 1 && ix == nv) || (ix == 1 && vx == ncols)) {
+        return;
+    }
+    if !((vy == 1 && iy == nv) || (iy == 1 && vy == nrows)) {
+        return;
+    }
+    if nrows > usize::MAX / nv || y.len() < nrows * nv {
+        return;
+    }
+    let mut r = 0;
+    while r < nrows {
+        if row_map[r] > row_map[r + 1] || (row_map[r + 1] as usize) > vals.len() {
+            return;
+        }
+        r += 1;
+    }
+    let mut p = 0;
+    while p < cols.len() {
+        if (cols[p] as usize) >= ncols {
+            return;
+        }
+        p += 1;
+    }
+    spmm_csr_f64_opt(row_map, cols, vals, x, nrows, ncols, nv, ix, vx, y, iy, vy);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hypre_spmm_csr_rownnz_f64_base(
+    row_map: &[u32],
+    rownnz: &[u32],
+    cols: &[u32],
+    vals: &[f64],
+    x: &[f64],
+    nv: usize,
+    ix: usize,
+    vx: usize,
+    y: &mut [f64],
+    iy: usize,
+    vy: usize,
+) {
+    if nv == 0 || row_map.len() < 2 {
+        return;
+    }
+    let nrows = row_map.len() - 1;
+    let ncols = x.len() / nv;
+    let num_rownnz = rownnz.len();
+    if cols.len() != vals.len() {
+        return;
+    }
+    if !((vx == 1 && ix == nv) || (ix == 1 && vx == ncols)) {
+        return;
+    }
+    if !((vy == 1 && iy == nv) || (iy == 1 && vy == nrows)) {
+        return;
+    }
+    if nrows > usize::MAX / nv || y.len() < nrows * nv {
+        return;
+    }
+    let mut r = 0;
+    while r < nrows {
+        if row_map[r] > row_map[r + 1] || (row_map[r + 1] as usize) > vals.len() {
+            return;
+        }
+        r += 1;
+    }
+    let mut p = 0;
+    while p < cols.len() {
+        if (cols[p] as usize) >= ncols {
+            return;
+        }
+        p += 1;
+    }
+    let mut i = 0;
+    while i < num_rownnz {
+        if (rownnz[i] as usize) >= nrows {
+            return;
+        }
+        if i > 0 && rownnz[i - 1] >= rownnz[i] {
+            return;
+        }
+        i += 1;
+    }
+    spmm_csr_rownnz_f64_base(
+        row_map, rownnz, num_rownnz, cols, vals, x, nrows, ncols, nv, ix, vx, y, iy, vy,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hypre_spmm_csr_rownnz_f64_opt(
+    row_map: &[u32],
+    rownnz: &[u32],
+    cols: &[u32],
+    vals: &[f64],
+    x: &[f64],
+    nv: usize,
+    ix: usize,
+    vx: usize,
+    y: &mut [f64],
+    iy: usize,
+    vy: usize,
+) {
+    if nv == 0 || row_map.len() < 2 {
+        return;
+    }
+    let nrows = row_map.len() - 1;
+    let ncols = x.len() / nv;
+    let num_rownnz = rownnz.len();
+    if cols.len() != vals.len() {
+        return;
+    }
+    if !((vx == 1 && ix == nv) || (ix == 1 && vx == ncols)) {
+        return;
+    }
+    if !((vy == 1 && iy == nv) || (iy == 1 && vy == nrows)) {
+        return;
+    }
+    if nrows > usize::MAX / nv || y.len() < nrows * nv {
+        return;
+    }
+    let mut r = 0;
+    while r < nrows {
+        if row_map[r] > row_map[r + 1] || (row_map[r + 1] as usize) > vals.len() {
+            return;
+        }
+        r += 1;
+    }
+    let mut p = 0;
+    while p < cols.len() {
+        if (cols[p] as usize) >= ncols {
+            return;
+        }
+        p += 1;
+    }
+    let mut i = 0;
+    while i < num_rownnz {
+        if (rownnz[i] as usize) >= nrows {
+            return;
+        }
+        if i > 0 && rownnz[i - 1] >= rownnz[i] {
+            return;
+        }
+        i += 1;
+    }
+    spmm_csr_rownnz_f64_opt(
+        row_map, rownnz, num_rownnz, cols, vals, x, nrows, ncols, nv, ix, vx, y, iy, vy,
+    );
+}

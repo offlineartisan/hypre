@@ -1,0 +1,127 @@
+-- Formal specifications for HYPRE multi-vector CSR SpMM (`y += A * x`).
+-- Reuses `valid_csr`, `u32_at`, `lane_f64`, `clane_f64`, `zero64`, and `fir_mac64`
+-- from `@rattle_dsp_proofs//dsp_core` with zero duplication.
+--
+-- SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+pub from Rattle.dsp_core.specs.Csr use u32_at, valid_csr
+pub from Rattle.dsp_core.specs.Dot use fir_mac64
+pub from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64, zero64
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from RattleIeee.Arithmetic use add
+from RattleIeee.Float use Float, binary64, canonical_nan, canonicalize
+from native.List use get_elem?, get_elem?-eq-get_or, get_or-set-ne, get_or-set_same, length, set
+from native.Nat use add-mul-div_right, add-mul-mod_self_right, div-eq_of_lt, mod-eq_of_lt
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some as Some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- Valid rectangular multi-vector layout: either row-major (vecstride = 1, idxstride = nv)
+-- or column-major (idxstride = 1, vecstride = n).
+abbrev pub valid_layout : ℕ → ℕ → ℕ → ℕ → Type 0
+valid_layout n nv ix vx = ((vx ≡ 1) × (ix ≡ nv)) ⊎ ((ix ≡ 1) × (vx ≡ n))
+
+-- Strictly increasing rownnz indices strictly below nrows (implies pairwise distinctness).
+abbrev pub valid_rownnz : List ℕ → ℕ → ℕ → Type 0
+valid_rownnz rn num_rownnz nrows =
+    (num_rownnz ≤ length rn)
+    × ((i : ℕ) → i < num_rownnz → u32_at rn i < nrows)
+    × ((i : ℕ) → (k : ℕ) → i < k → k < num_rownnz → u32_at rn i < u32_at rn k)
+
+-- Sequential unfused IEEE-754 binary64 dot product for vector `j` over `k` nonzeros starting at `beg`.
+abbrev pub spmm_dot_f64 : List ℕ → List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+spmm_dot_f64 _ _ _ _ _ _ _ zero = zero64
+spmm_dot_f64 cols vals x ix vx j beg (suc k) =
+    fir_mac64
+        (spmm_dot_f64 cols vals x ix vx j beg k)
+        (lane_f64 vals (beg + k))
+        (lane_f64 x (j * vx + u32_at cols (beg + k) * ix))
+
+-- Exact updated output entry for row `r`, vector `j`.
+abbrev pub spmm_entry_f64 :
+    List ℕ → List ℕ → List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+spmm_entry_f64 row_map cols vals x y_old ix vx iy vy r j =
+    let beg = u32_at row_map r in
+    let end = u32_at row_map (r + 1) in
+    add binary64
+        (lane_f64 y_old (j * vy + r * iy))
+        (spmm_dot_f64 cols vals x ix vx j beg (end - beg))
+
+-- Row `r` appears among the first `bound` entries of `rn`.
+abbrev pub in_rownnz_prefix : List ℕ → ℕ → ℕ → Type 0
+in_rownnz_prefix rn bound r = (i : ℕ) × (i < bound) × (u32_at rn i ≡ r)
+
+-- Row `r` does NOT appear among the first `bound` entries of `rn`.
+abbrev pub not_in_rownnz_prefix : List ℕ → ℕ → ℕ → Type 0
+not_in_rownnz_prefix rn bound r = (i : ℕ) → i < bound → u32_at rn i ≢ r
+
+-- Reusable lemmas shared between `hypre_base` and `hypre_opt`.
+pub divmod_inj_r : (m r1 j1 r2 j2 : ℕ) → j1 < m → j2 < m → j1 + r1 * m ≡ j2 + r2 * m → r1 ≡ r2
+divmod_inj_r m r1 j1 r2 j2 hj1 hj2 heq =
+    let hm : zero < m = omega in
+    let h1 : (j1 + r1 * m) / m ≡ r1 =
+        add-mul-div_right j1 r1 hm ∙ ap (λ t. t + r1) (div-eq_of_lt hj1) ∙ omega in
+    let h2 : (j2 + r2 * m) / m ≡ r2 =
+        add-mul-div_right j2 r2 hm ∙ ap (λ t. t + r2) (div-eq_of_lt hj2) ∙ omega in
+    sym h1 ∙ ap (λ t. t / m) heq ∙ h2
+
+pub divmod_inj_j : (m r1 j1 r2 j2 : ℕ) → j1 < m → j2 < m → j1 + r1 * m ≡ j2 + r2 * m → j1 ≡ j2
+divmod_inj_j m r1 j1 r2 j2 hj1 hj2 heq =
+    let h1 : (j1 + r1 * m) % m ≡ j1 = add-mul-mod_self_right j1 r1 m ∙ mod-eq_of_lt hj1 in
+    let h2 : (j2 + r2 * m) % m ≡ j2 = add-mul-mod_self_right j2 r2 m ∙ mod-eq_of_lt hj2 in
+    sym h1 ∙ ap (λ t. t % m) heq ∙ h2
+
+pub layout_bound : (n nv ix vx r j : ℕ) → valid_layout n nv ix vx → r < n → j < nv → j * vx + r * ix < n * nv
+layout_bound n nv ix vx r j (inl h) hr hj = grind (h.0, h.1)
+layout_bound n nv ix vx r j (inr h) hr hj = grind (h.0, h.1)
+
+pub layout_inj : (n nv ix vx r1 j1 r2 j2 : ℕ) → valid_layout n nv ix vx
+    → r1 < n → j1 < nv → r2 < n → j2 < nv
+    → j1 * vx + r1 * ix ≡ j2 * vx + r2 * ix → (r1 ≡ r2) × (j1 ≡ j2)
+layout_inj n nv ix vx r1 j1 r2 j2 (inl h) hr1 hj1 hr2 hj2 heq =
+    let e : j1 + r1 * nv ≡ j2 + r2 * nv = grind (h.0, h.1, heq) in
+    (divmod_inj_r nv r1 j1 r2 j2 hj1 hj2 e, divmod_inj_j nv r1 j1 r2 j2 hj1 hj2 e)
+layout_inj n nv ix vx r1 j1 r2 j2 (inr h) hr1 hj1 hr2 hj2 heq =
+    let e : r1 + j1 * n ≡ r2 + j2 * n = grind (h.0, h.1, heq) in
+    (divmod_inj_j n j1 r1 j2 r2 hr1 hr2 e, divmod_inj_r n j1 r1 j2 r2 hr1 hr2 e)
+
+pub spmm_dot_step : (cols : List ℕ) (vals x : List Float) (ix vx j beg jj : ℕ) → beg ≤ jj
+    → spmm_dot_f64 cols vals x ix vx j beg (jj + 1 - beg)
+      ≡ fir_mac64 (spmm_dot_f64 cols vals x ix vx j beg (jj - beg))
+                  (lane_f64 vals jj)
+                  (lane_f64 x (j * vx + u32_at cols jj * ix))
+spmm_dot_step cols vals x ix vx j beg jj hle =
+    let hk : jj + 1 - beg ≡ suc (jj - beg) = omega in
+    let hidx : beg + (jj - beg) ≡ jj = omega in
+    ap (spmm_dot_f64 cols vals x ix vx j beg) hk
+    ∙ (λ p. fir_mac64 (spmm_dot_f64 cols vals x ix vx j beg (jj - beg))
+                      (lane_f64 vals (hidx p))
+                      (lane_f64 x (j * vx + u32_at cols (hidx p) * ix)))
+
+pub zero64_canon : canonicalize zero64 ≡ zero64
+zero64_canon = grind (canon)
+
+pub lane_set_same : (xs : List Float) (idx : ℕ) (v : Float) → idx < length xs
+    → lane_f64 (set xs idx v) idx ≡ v
+lane_set_same xs idx v h = get_or-set_same xs idx v canonical_nan h
+
+pub lane_set_other : (xs : List Float) (idx k : ℕ) (v : Float) → k ≢ idx
+    → lane_f64 (set xs idx v) k ≡ lane_f64 xs k
+lane_set_other xs idx k v h = get_or-set-ne xs idx k v canonical_nan (λ p. h (sym p))
+
+pub clane_set_same : (xs : List Float) (idx : ℕ) (v : Float) → idx < length xs
+    → clane_f64 (set xs idx v) idx ≡ canonicalize v
+clane_set_same xs idx v h = ap canonicalize (lane_set_same xs idx v h)
+
+pub clane_set_other : (xs : List Float) (idx k : ℕ) (v : Float) → k ≢ idx
+    → clane_f64 (set xs idx v) k ≡ clane_f64 xs k
+clane_set_other xs idx k v h = ap canonicalize (lane_set_other xs idx k v h)
+
+pub u32_at_eq_of_get_elem? : (xs : List ℕ) (i v : ℕ) → get_elem? xs i ≡ Some v → u32_at xs i ≡ v
+u32_at_eq_of_get_elem? xs i v h =
+    let hlt : i < length xs = at_bound xs i h in
+    let hsome : Some (u32_at xs i) ≡ Some v = sym (get_elem?-eq-get_or xs 0 hlt) ∙ h in
+    cc hsome

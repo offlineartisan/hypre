@@ -1,0 +1,110 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.dsp_core.specs.Csr use u32_at
+from Rattle.dsp_core.specs.Lanes use lane_f64
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.hypre_base.crate.needs use spmm_csr_rownnz_f64_base-rn_base_vec-preserved-goal
+from Rattle.hypre_base.specs use
+    clane_set_other, clane_set_same, lane_set_other, lane_set_same,
+    layout_bound, layout_inj, spmm_dot_step, spmm_entry_f64, u32_at_eq_of_get_elem?, zero64_canon
+from RattleGenerated.Prelude use
+    inl, inr, length, ◌*◌, ◌+◌, ◌<◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from RattleIeee.Float use canonical_nan, canonicalize
+from native.List use get_elem?-eq-get_or
+from std.Path use sym, ◌∙◌
+
+pub ruleset default_tactic = (
+    auto,
+    with_elements,
+    with_lists,
+    canon,
+    layout_bound,
+    layout_inj,
+    spmm_dot_step,
+    zero64_canon,
+    lane_set_same,
+    lane_set_other,
+    clane_set_same,
+    clane_set_other,
+    u32_at_eq_of_get_elem?
+)
+
+pub spmm_csr_rownnz_f64_base-rn_base_vec-preserved {𝓁}
+    : spmm_csr_rownnz_f64_base-rn_base_vec-preserved-goal {𝓁}
+spmm_csr_rownnz_f64_base-rn_base_vec-preserved known =
+    let inv = known.rn_base_vec.invariant in
+    let req = known.requires in
+    let hvalid_rn = req.1 in
+    let hlayout_y = req.3 in
+    let hlen_y = req.5 in
+    let hi_lt : known.rn_base_row.i < known.args.num_rownnz = known.rn_base_row-test.is in
+    let hm_eq : u32_at known.args.rownnz.now known.rn_base_row.i ≡ known.m.result =
+        u32_at_eq_of_get_elem? known.args.rownnz.now known.rn_base_row.i known.element-rownnz.value known.element-rownnz.is
+        ∙ sym known.m.is in
+    let hm_lt : known.m.result < known.args.nrows =
+        grind (hvalid_rn.1 known.rn_base_row.i hi_lt, hm_eq) in
+    let hj_lt : known.rn_base_vec.j < known.args.nv = known.rn_base_vec-test.is in
+    let hyidx_eq : known.yidx.result ≡ known.rn_base_vec.j * known.args.vy + known.m.result * known.args.iy =
+        known.yidx.is in
+    let hyidx_bound : known.yidx.result < known.args.nrows * known.args.nv =
+        grind (hyidx_eq, layout_bound known.args.nrows known.args.nv known.args.iy known.args.vy
+               known.m.result known.rn_base_vec.j hlayout_y hm_lt hj_lt) in
+    let hyidx_lt : known.yidx.result < length known.rn_base_vec.y =
+        grind (hyidx_bound, inv.1, hlen_y) in
+    let hy_old_elem : lane_f64 known.rn_base_vec.y known.yidx.result ≡ known.element-y.value =
+        cc (sym (get_elem?-eq-get_or known.rn_base_vec.y canonical_nan hyidx_lt) ∙ known.element-y.is) in
+    let hbeg : known.beg.result ≡ u32_at known.args.row_map.now known.m.result =
+        known.beg.is ∙ sym (u32_at_eq_of_get_elem? known.args.row_map.now known.m.result known.element-row_map.value known.element-row_map.is) in
+    let hend : known.end.result ≡ u32_at known.args.row_map.now (known.m.result + 1) =
+        known.end.is ∙ sym (u32_at_eq_of_get_elem? known.args.row_map.now (known.m.result + 1) known.element-row_map-2.value known.element-row_map-2.is) in
+    let hval : canonicalize known.add64-y.result
+               ≡ spmm_entry_f64 known.args.row_map.now known.args.cols.now known.args.vals.now
+                   known.args.x.now known.args.y.old known.args.ix known.args.vx known.args.iy
+                   known.args.vy known.m.result known.rn_base_vec.j =
+        grind (canon, known.add64-y.ensures.value, hy_old_elem, known.spmm_dot_one_f64-tempx.ensures.value,
+               inv.4 known.rn_base_vec.j omega hj_lt, hbeg, hend, hyidx_eq) in
+    ( omega,
+      grind (with_elements, inv.1),
+      λ idx j hidx hj.
+        let r0 = u32_at known.args.rownnz.now idx in
+        let hr0_lt : r0 < known.args.nrows = hvalid_rn.1 idx (omega (hidx, hi_lt)) in
+        let hr0_strict : r0 < u32_at known.args.rownnz.now known.rn_base_row.i =
+            hvalid_rn.2 idx known.rn_base_row.i hidx hi_lt in
+        let hr0_ne : r0 ≢ known.m.result = λ heq. omega (hr0_strict, hm_eq, heq) in
+        let hne : j * known.args.vy + r0 * known.args.iy ≢ known.yidx.result =
+            λ heq. hr0_ne (layout_inj known.args.nrows known.args.nv known.args.iy known.args.vy
+                r0 j known.m.result known.rn_base_vec.j hlayout_y hr0_lt hj hm_lt hj_lt (heq ∙ hyidx_eq)).0 in
+        clane_set_other known.rn_base_vec.y known.yidx.result (j * known.args.vy + r0 * known.args.iy) known.add64-y.result hne
+        ∙ inv.2 idx j hidx hj,
+      λ jv hjv.
+        let cases : (jv < known.rn_base_vec.j) ⊎ (jv ≡ known.rn_base_vec.j) = omega (hjv, known.j.is) in
+        elim cases [
+          inl hlt ↦
+            let hne : jv * known.args.vy + known.m.result * known.args.iy ≢ known.yidx.result =
+                λ heq. omega (hlt, (layout_inj known.args.nrows known.args.nv known.args.iy known.args.vy
+                    known.m.result jv known.m.result known.rn_base_vec.j hlayout_y hm_lt (omega (hlt, hj_lt)) hm_lt hj_lt (heq ∙ hyidx_eq)).1) in
+            clane_set_other known.rn_base_vec.y known.yidx.result (jv * known.args.vy + known.m.result * known.args.iy) known.add64-y.result hne
+            ∙ inv.3 jv hlt
+        | inr heq ↦
+            grind (heq, hyidx_eq, clane_set_same known.rn_base_vec.y known.yidx.result known.add64-y.result hyidx_lt, hval)
+        ],
+      λ jv hj1 hj2.
+        let hne : jv * known.args.vy + known.m.result * known.args.iy ≢ known.yidx.result =
+            λ heq. omega (hj1, known.j.is, (layout_inj known.args.nrows known.args.nv known.args.iy known.args.vy
+                known.m.result jv known.m.result known.rn_base_vec.j hlayout_y hm_lt hj2 hm_lt hj_lt (heq ∙ hyidx_eq)).1) in
+        lane_set_other known.rn_base_vec.y known.yidx.result (jv * known.args.vy + known.m.result * known.args.iy) known.add64-y.result hne
+        ∙ inv.4 jv (omega (hj1, known.j.is)) hj2,
+      λ r jv hr hjv hnot.
+        let hr_ne : r ≢ known.m.result = λ heq. hnot known.rn_base_row.i omega (hm_eq ∙ sym heq) in
+        let hne : jv * known.args.vy + r * known.args.iy ≢ known.yidx.result =
+            λ heq. hr_ne (layout_inj known.args.nrows known.args.nv known.args.iy known.args.vy
+                r jv known.m.result known.rn_base_vec.j hlayout_y hr hjv hm_lt hj_lt (heq ∙ hyidx_eq)).0 in
+        lane_set_other known.rn_base_vec.y known.yidx.result (jv * known.args.vy + r * known.args.iy) known.add64-y.result hne
+        ∙ inv.5 r jv hr hjv hnot,
+      λ k hk1 hk2.
+        let hne : k ≢ known.yidx.result = λ heq. omega (hk1, hyidx_bound, heq) in
+        lane_set_other known.rn_base_vec.y known.yidx.result k known.add64-y.result hne
+        ∙ inv.6 k hk1 hk2 )

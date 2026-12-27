@@ -1,0 +1,16 @@
+-- Re-export specifications from `hypre_base` so `hypre_opt` proves the exact same
+-- bit-exact IEEE-754 binary64 contract (0 ULP, Regime B) with zero duplication.
+--
+-- SPDX-License-Identifier: (Apache-2.0 OR MIT)
+
+pub from Rattle.hypre_base.specs use
+    in_rownnz_prefix, not_in_rownnz_prefix, spmm_dot_f64, spmm_entry_f64,
+    valid_layout, valid_rownnz
+pub from Rattle.dsp_core.specs.Csr use u32_at, valid_csr
+pub from Rattle.dsp_core.specs.Dot use fir_mac64
+pub from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64, zero64
+from RattleIeee.Arithmetic use add
+from RattleIeee.Float use Float, binary64
+
+abbrev pub clane_add64 : Float → Float → Float
+clane_add64 a b = add binary64 a b
